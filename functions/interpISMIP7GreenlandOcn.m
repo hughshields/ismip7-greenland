@@ -37,7 +37,13 @@ function frontalforcing = interpISMIP7GreenlandOcn(md,model_name,scenario)
 %                                    (frontalforcingsrignot expects m^3/day)
 %     - x, y (grid and mesh coords): meters
 %     - time (last row of each matrix returned): decimal year
-%     - basin_id:                    unitless integer basin label
+%     - basin_id:                    unitless integer basin label, 1..num_basins
+%                                    (1-based, no basin 0; ISSM marshals
+%                                    basin_id-1). Mesh elements that fall in no
+%                                    ISMIP basin (raster value 0 / outside the
+%                                    raster) are put in one extra 'background'
+%                                    basin numbered N+1.
+%     - num_basins:                  N+1 (N ISMIP basins + 1 background basin)
 %
 %   Note: the sgd source data is a basin-integrated total discharge --
 %   every grid cell within a given basin carries the same value (that
@@ -348,13 +354,13 @@ if ~isequal(size(basin_data), [length(x_basin), length(y_basin)])
 end
 
 unique_basins = unique(basin_data(:));
-unique_basins(unique_basins == 0) = [];  % 0 = background / no basin
-num_basins = length(unique_basins);
-disp(['   -- found ' num2str(num_basins) ' basins']);
+unique_basins(unique_basins == 0 | isnan(unique_basins)) = [];  % 0 = background / no basin
+nbasins_ismip = length(unique_basins);
+disp(['   -- found ' num2str(nbasins_ismip) ' basins']);
 
 % remap to contiguous 1..N labels in case the raster's raw ids aren't already
 basin_data_remapped = zeros(size(basin_data));
-for b = 1:num_basins
+for b = 1:nbasins_ismip
 	basin_data_remapped(basin_data == unique_basins(b)) = b;
 end
 
@@ -362,7 +368,23 @@ xc = mean(md.mesh.x(md.mesh.elements), 2); % element centroid x, meters
 yc = mean(md.mesh.y(md.mesh.elements), 2); % element centroid y, meters
 
 % 'nearest' avoids blending basin labels into meaningless intermediate values
-frontalforcing.basin_id   = InterpFromGrid(x_basin, y_basin, basin_data_remapped', ...
-	xc, yc, 'nearest');
+basin_id = InterpFromGrid(x_basin, y_basin, basin_data_remapped', xc, yc, 'nearest');
+
+% Elements in the raster background (0) or outside the raster (NaN) are ocean that ice
+% never reaches. They must still carry a valid id: ISSM marshals basin_id-1, so a 0
+% here would become -1 and index basin arrays out of bounds in the C++. Give them their
+% own background basin (N+1) so they never contaminate a real basin's ice-front area
+% or discharge sum. (Same numbering scheme as interpTIPMIPGreenlandOcn.)
+nobasin = ~(basin_id >= 1);
+if any(nobasin)
+	disp(['   -- ' num2str(sum(nobasin)) ' elements outside any basin -> background basin ' num2str(nbasins_ismip+1)]);
+	basin_id(nobasin) = nbasins_ismip + 1;
+end
+num_basins = nbasins_ismip + 1;
+if any(basin_id < 1 | basin_id > num_basins | basin_id ~= round(basin_id))
+	error('Invalid basin ids found (expected integers in 1..%d)', num_basins);
+end
+
+frontalforcing.basin_id   = basin_id;
 frontalforcing.num_basins = num_basins;
 end
