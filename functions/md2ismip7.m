@@ -460,7 +460,22 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 			yearlabel = sprintf('%d-%d',block_y0(i),block_y1(i));
 		end
 		fprintf('md2ismip7: gridding GrIS fields for %s (period %d/%d)\n',yearlabel,i,noutput);
+		%Ice mask at THIS output time, from the saved (time-varying) MaskIceLevelset result.
+		%NOTE: md.mask.ice_levelset is the static initial-state field and does not follow the
+		%evolving ice front, so it must not be used here. Requires 'MaskIceLevelset' in
+		%md.transient.requested_outputs. Grid points outside the mesh footprint default to
+		%no ice (+1 levelset -> mask 0).
+		if ~isfield(md.results.TransientSolution,'MaskIceLevelset'),
+			error('md2ismip7:nomask','MaskIceLevelset not found in the solutions - add it to md.transient.requested_outputs.');
+		end
+		icelev_i=md.results.TransientSolution(results.timegrid(i)).MaskIceLevelset(1:md.mesh.numberofvertices);
+		mask=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,-icelev_i,xgrid,ygrid,-1);
+		mask(find(mask>0))=1;
+		mask(find(mask<0))=0;
 		thickness=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,md.results.TransientSolution(results.timegrid(i)).Thickness(1:md.mesh.numberofvertices),xgrid,ygrid,NaN);
+		%Ice-free mesh vertices can carry non-zero thickness (minimum-thickness fill and
+		%leftover ice), which ISSM's own volume diagnostics ignore. lithk is 0 outside the ice mask.
+		thickness(mask==0)=0;
 		results.thickness(:,:,i)=transpose(thickness);
 		base=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,md.results.TransientSolution(results.timegrid(i)).Base(1:md.mesh.numberofvertices),xgrid,ygrid,NaN);
 		results.base(:,:,i)=transpose(base);
@@ -468,15 +483,29 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 		results.surface(:,:,i)=transpose(surface);
 		bed=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,md.geometry.bed(1:md.mesh.numberofvertices),xgrid,ygrid,NaN);
 		results.bed(:,:,i)=transpose(bed);
+		%dlithkdt = change in the EXPORTED (ice-masked) lithk since the previous output (or since the
+		%start of the run for the first output), divided by the elapsed time in years, so that
+		%lithk(i) = lithk(i-1) + dlithkdt*dt holds on the output grid. For the first output the reference
+		%is the run's initial geometry/mask (md.geometry.thickness, md.mask.ice_levelset), which IS the
+		%right use of those static fields. (The old first-step code divided by the absolute model time,
+		%e.g. ~2008 yr, instead of the elapsed time.)
+		tnow = md.results.TransientSolution(results.timegrid(i)).time;
 		if i==1,
-			dhdt=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,(md.results.TransientSolution(results.timegrid(i)).Thickness(1:md.mesh.numberofvertices)-md.geometry.thickness(1:md.mesh.numberofvertices))/(md.results.TransientSolution(results.timegrid(i)).time-0),xgrid,ygrid,NaN);
-		else
-			dhdt=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,(md.results.TransientSolution(results.timegrid(i)).Thickness(1:md.mesh.numberofvertices)-md.results.TransientSolution(results.timegrid(i-1)).Thickness(1:md.mesh.numberofvertices))/(md.results.TransientSolution(results.timegrid(i)).time-md.results.TransientSolution(results.timegrid(i-1)).time),xgrid,ygrid,NaN);
+			t_prev = md.timestepping.start_time;
+			mask_prev = interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,-md.mask.ice_levelset(1:md.mesh.numberofvertices),xgrid,ygrid,-1);
+			mask_prev(find(mask_prev>0))=1;
+			mask_prev(find(mask_prev<0))=0;
+			thickness_prev = interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,md.geometry.thickness(1:md.mesh.numberofvertices),xgrid,ygrid,NaN);
+			thickness_prev(mask_prev==0) = 0;
 		end
+		dhdt = (thickness - thickness_prev)/(tnow - t_prev);   %m/yr
+		thickness_prev = thickness;  t_prev = tnow;
 		results.dhdt(:,:,i)=transpose(dhdt)/(md.constants.yts);
-		vxmean=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,md.results.TransientSolution(results.timegrid(i)).Vx,xgrid,ygrid,NaN);
+		if has_vxavg, velx_mean_mesh=md.results.TransientSolution(results.timegrid(i)).VxAverage(1:md.mesh.numberofvertices); else, velx_mean_mesh=md.results.TransientSolution(results.timegrid(i)).Vx; end
+		vxmean=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,velx_mean_mesh,xgrid,ygrid,NaN);
          results.vxmean(:,:,i)=transpose(vxmean)/md.constants.yts;
-		vymean=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,md.results.TransientSolution(results.timegrid(i)).Vy,xgrid,ygrid,NaN);
+		if has_vxavg, vely_mean_mesh=md.results.TransientSolution(results.timegrid(i)).VyAverage(1:md.mesh.numberofvertices); else, vely_mean_mesh=md.results.TransientSolution(results.timegrid(i)).Vy; end
+		vymean=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,vely_mean_mesh,xgrid,ygrid,NaN);
 		results.vymean(:,:,i)=transpose(vymean)/md.constants.yts;
 		%Effective pressure clamped at 0: right at flotation, floating-point roundoff
 		%produced tiny negative drag values that failed the ISMIP7 checker.
@@ -551,9 +580,6 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 			frontmelt=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,-melt_elem/md.constants.yts,xgrid,ygrid,0);
 			results.lifmassbf(:,:,i)=transpose(frontmelt);
 		end
-		mask=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,-md.mask.ice_levelset(1:md.mesh.numberofvertices),xgrid,ygrid,-1);
-		mask(find(mask>0))=1;
-		mask(find(mask<0))=0;
 		results.mask(:,:,i)=transpose(mask);
 		gl_raw=md.results.TransientSolution(results.timegrid(i)).MaskOceanLevelset(1:md.mesh.numberofvertices);
 		groundedice=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,gl_raw,xgrid,ygrid,NaN);
@@ -615,6 +641,7 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 		%acabf's fill_policy is 'forbidden': grid points outside the mesh footprint (NaN from
 		%interp_quiet) get 0 surface mass balance flux rather than a missing value.
 		smb(isnan(smb))=0;
+		smb(mask==0)=0;   %SMB is defined at ice-free mesh vertices too; ISSM's TotalSmb only counts ice, so zero outside the ice mask
 		results.smb(:,:,i)=transpose(smb)*md.materials.rho_ice/md.constants.yts;
 	end
 
