@@ -253,15 +253,21 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 	end
 	raw_smbtot       = arrayfun(@(k) md.results.TransientSolution(k).TotalSmbScaled*10^12/md.constants.yts, 1:Nsol);
 	if has_totalbmbgr,
-		raw_bmbgr = arrayfun(@(k) md.results.TransientSolution(k).TotalGroundedBmbScaled*10^12/md.constants.yts, 1:Nsol);  %expect ~0 - no grounded-ice basal melt in this model setup
+		raw_bmbgr = arrayfun(@(k) -md.results.TransientSolution(k).TotalGroundedBmbScaled*10^12/md.constants.yts, 1:Nsol);  %expect ~0 - no grounded-ice basal melt in this model setup
 	else
 		raw_bmbgr = zeros(1,Nsol);
 	end
 	if has_totalbmbfl,
-		raw_bmbfl = arrayfun(@(k) md.results.TransientSolution(k).TotalFloatingBmbScaled*10^12/md.constants.yts, 1:Nsol);
+		raw_bmbfl = arrayfun(@(k) -md.results.TransientSolution(k).TotalFloatingBmbScaled*10^12/md.constants.yts, 1:Nsol);
 	else
 		raw_bmbfl = zeros(1,Nsol);
 	end
+	%UNITS/SIGN NOTE (checked against src/m/solve/parseresultsfromdisk.m):
+	%  - TotalSmb*, Total{Grounded,Floating}Bmb*, GroundinglineMassFlux are converted on load to Gt/yr,
+	%    so *1e12/yts gives kg/s.
+	%  - TotalCalvingFluxLevelset and TotalCalvingMeltingFluxLevelset are NOT in that conversion list:
+	%    they are the raw SI values (kg/s) and must not be rescaled (the old *1e12/yts made them ~3e4 too large).
+	%  - Total*Bmb* are positive for MELT (mass loss); ISMIP tendencies are positive for mass gain, so they are negated.
 	%Calving/front-melt totals: TotalCalvingFluxLevelset and TotalCalvingMeltingFluxLevelset
 	%follow the same Gt/yr -> kg/s convention as TotalSmb above (same underlying rho_ice-scaled
 	%ISSM diagnostic family). TotalCalvingMeltingFluxLevelset is the COMBINED calving+melt flux,
@@ -272,8 +278,8 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 	%here too so tendlicalvf/tendlifmassbf (negative = mass lost) stay consistent with the sign
 	%of licalvf/lifmassbf, the gridded fields they are the spatial integral of.
 	if ~is_historical,
-		raw_calvtot      = arrayfun(@(k) -md.results.TransientSolution(k).TotalCalvingFluxLevelset*10^12/md.constants.yts, 1:Nsol);
-		raw_frontmelttot = arrayfun(@(k) -(md.results.TransientSolution(k).TotalCalvingMeltingFluxLevelset-md.results.TransientSolution(k).TotalCalvingFluxLevelset)*10^12/md.constants.yts, 1:Nsol);
+		raw_calvtot      = arrayfun(@(k) -md.results.TransientSolution(k).TotalCalvingFluxLevelset, 1:Nsol);   %already kg/s, see note above
+		raw_frontmelttot = arrayfun(@(k) -(md.results.TransientSolution(k).TotalCalvingMeltingFluxLevelset-md.results.TransientSolution(k).TotalCalvingFluxLevelset), 1:Nsol);   %already kg/s
 	else
 		raw_calvtot      = NaN*ones(1,Nsol);  %tendlicalvf   - fill value (front prescribed)
 		raw_frontmelttot = NaN*ones(1,Nsol);  %tendlifmassbf - fill value (front prescribed)
