@@ -100,12 +100,6 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 		experiment_id = lower(nameparts{4}); %ISMIP7 naming wants this lowercase, e.g. 'historical', 'ssp370'
 	end
 
-	%Calving/ice-front-melt diagnostics are only physically meaningful when the
-	%front position is dynamically simulated. Historical runs in this workflow
-	%prescribe the front (observed extent imposed each year, no calving law
-	%active), so calving-derived outputs are left at fill value throughout.
-	is_historical = strcmpi(experiment_id,'historical');
-
 	%Allowed ISMIP7 resolutions (km) for GrIS
 	allowed_res=[1 2 4 8 16];
 	if ~any(resolution_km==allowed_res),
@@ -272,22 +266,15 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 	%follow the same Gt/yr -> kg/s convention as TotalSmb above (same underlying rho_ice-scaled
 	%ISSM diagnostic family). TotalCalvingMeltingFluxLevelset is the COMBINED calving+melt flux,
 	%so the melt-only term is isolated by subtracting the calving-only total from it.
-	%Left at fill value for historical runs, where the front is prescribed (see is_historical above).
 	%NOTE: both Total* diagnostics use ISSM's 'positive = mass flux OUT through the front'
 	%convention (the same one compute_calvingflux mirrored before being negated above) - negate
 	%here too so tendlicalvf/tendlifmassbf (negative = mass lost) stay consistent with the sign
 	%of licalvf/lifmassbf, the gridded fields they are the spatial integral of.
-	if ~is_historical,
-		raw_calvtot      = arrayfun(@(k) -md.results.TransientSolution(k).TotalCalvingFluxLevelset, 1:Nsol);   %already kg/s, see note above
-		raw_frontmelttot = arrayfun(@(k) -(md.results.TransientSolution(k).TotalCalvingMeltingFluxLevelset-md.results.TransientSolution(k).TotalCalvingFluxLevelset), 1:Nsol);   %already kg/s
-	else
-		raw_calvtot      = NaN*ones(1,Nsol);  %tendlicalvf   - fill value (front prescribed)
-		raw_frontmelttot = NaN*ones(1,Nsol);  %tendlifmassbf - fill value (front prescribed)
-	end
+	raw_calvtot      = arrayfun(@(k) -md.results.TransientSolution(k).TotalCalvingFluxLevelset, 1:Nsol);   %already kg/s, see note above
+	raw_frontmelttot = arrayfun(@(k) -(md.results.TransientSolution(k).TotalCalvingMeltingFluxLevelset-md.results.TransientSolution(k).TotalCalvingFluxLevelset), 1:Nsol);   %already kg/s
 	%tendligroundf: GroundinglineMassFlux follows the same Gt/yr -> kg/s convention as
 	%TotalSmb/TotalCalvingFluxLevelset above (same underlying rho_ice-scaled ISSM
-	%diagnostic family). Not tied to the prescribed-front issue, so filled in every
-	%experiment including historical.
+	%diagnostic family). Filled in every experiment.
 	raw_gltot = arrayfun(@(k) md.results.TransientSolution(k).GroundinglineMassFlux*10^12/md.constants.yts, 1:Nsol);
 
 	results.smbtot       = zeros(1,nyears);
@@ -355,13 +342,7 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 		'tendligroundf',   '',                                                      'kg s-1', results.gltot,        true;
 	};
 
-	%tendlicalvf/tendlifmassbf are not computed for historical runs (the front is prescribed -
-	%see is_historical above), so rather than writing a file full of fill value, skip it entirely.
-	historical_skip_vars = {'tendlicalvf','tendlifmassbf'};
 	for v=1:size(scalar_vars,1),
-		if is_historical && any(strcmp(scalar_vars{v,1},historical_skip_vars)),
-			continue;
-		end
 		if scalar_vars{v,5},
 			t=time_flux; b=time_flux_bnds;
 		else
@@ -442,7 +423,7 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 	results.base       = NaN(numel(results.gridx),numel(results.gridy),length(results.timegrid));
 	%ligroundf: filled below in the per-timestep loops via compute_ligroundf, in every experiment.
 	%lifmassbf: filled below in the per-timestep loops from CalvingMeltingFluxLevelset-CalvingFluxLevelset
-	%           (non-historical only - stays fill value for historical/prescribed-front runs).
+	%           (every experiment, including historical).
 	results.ligroundf  = NaN(numel(results.gridx),numel(results.gridy),length(results.timegrid));
 	results.lifmassbf  = NaN(numel(results.gridx),numel(results.gridy),length(results.timegrid));
 	%libmassbfgr: this model has no grounded-ice basal melt/refreeze, and the data request's
@@ -546,8 +527,9 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 		drag=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,drag_mesh,xgrid,ygrid,NaN);
 		drag(drag<0)=0; %clamp any residual floating-point noise from interpolation (leaves NaN untouched)
 		results.drag(:,:,i)=transpose(drag);
-		%--- calving / ice-front-melt: only meaningful when the front is dynamically
-		%    simulated (see is_historical note above). Built from the raw calving-law
+		%--- calving / ice-front-melt: computed in every experiment (the front is
+		%    dynamically simulated with von Mises calving in historical and projection
+		%    runs alike). Built from the raw calving-law
 		%    rate fields (compute_calvingflux, mirroring compute_ligroundf) rather than
 		%    ISSM's own CalvingFluxLevelset/CalvingMeltingFluxLevelset, which are
 		%    normalized to the vertical ice-front FACE area, not the horizontal
@@ -555,37 +537,35 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 		%    The SCALAR totals below (tendlicalvf/tendlifmassbf) never had this problem
 		%    - Total* never divides by area - and still come from TotalCalvingFluxLevelset/
 		%    TotalCalvingMeltingFluxLevelset as before.
-		if ~is_historical,
-			icels_calv = md.results.TransientSolution(results.timegrid(i)).MaskIceLevelset(1:md.mesh.numberofvertices);
-			crx_calv   = md.results.TransientSolution(results.timegrid(i)).Calvingratex(1:md.mesh.numberofvertices);
-			cry_calv   = md.results.TransientSolution(results.timegrid(i)).Calvingratey(1:md.mesh.numberofvertices);
-			mr_calv    = md.results.TransientSolution(results.timegrid(i)).CalvingMeltingrate(1:md.mesh.numberofvertices);
-			vx_calv    = md.results.TransientSolution(results.timegrid(i)).Vx(1:md.mesh.numberofvertices);
-			vy_calv    = md.results.TransientSolution(results.timegrid(i)).Vy(1:md.mesh.numberofvertices);
-			thickness_calv = md.results.TransientSolution(results.timegrid(i)).Thickness(1:md.mesh.numberofvertices);
-			[calv_elem,melt_elem] = compute_calvingflux(md.mesh.elements,md.mesh.x,md.mesh.y,icels_calv,thickness_calv,crx_calv,cry_calv,mr_calv,vx_calv,vy_calv,md.materials.rho_ice);
-			%Clamp to outflow-only (>=0 in ISSM's positive-out convention, i.e. <=0 after the sign
-			%flip below). Calving and front melt cannot add mass; the few residual inward-signed
-			%elements (concave/kinked fronts, flow along the front, ill-defined melt direction where
-			%|v|~0) are numerical noise that otherwise fail the ISMIP7 max-value check (<= 0).
-			%Done per element, BEFORE interpolation, so interpolation cannot reintroduce positives.
-			%NOTE: gridded totals will be slightly more negative than tendlicalvf/tendlifmassbf,
-			%which are unclamped ISSM Total* diagnostics (~1% for front melt, negligible for calving).
-			calv_elem = max(calv_elem,0);
-			melt_elem = max(melt_elem,0);
-			%compute_calvingflux mirrors ISSM's Tria::CalvingFluxLevelset sign convention
-			%(positive = mass flux OUT through the ice front). licalvf/lifmassbf instead use
-			%the CF mass-balance convention their -10..0 kg m-2 s-1 allowed range implies
-			%(negative = mass lost), so the sign is flipped here before interpolation.
-			%licalvf/lifmassbf's fill_policy is 'forbidden' (defined over the whole grid, 0
-			%where not applicable) - like ligroundf below, default interp_quiet's output to 0
-			%rather than NaN for grid points outside the mesh footprint, so the checker's
-			%missing-value test is satisfied.
-			calving=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,-calv_elem/md.constants.yts,xgrid,ygrid,0);  %compute_calvingflux uses md.materials.rho_ice directly (no Gt scaling) - only /yts needed
-			results.calving(:,:,i)=transpose(calving);
-			frontmelt=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,-melt_elem/md.constants.yts,xgrid,ygrid,0);
-			results.lifmassbf(:,:,i)=transpose(frontmelt);
-		end
+		icels_calv = md.results.TransientSolution(results.timegrid(i)).MaskIceLevelset(1:md.mesh.numberofvertices);
+		crx_calv   = md.results.TransientSolution(results.timegrid(i)).Calvingratex(1:md.mesh.numberofvertices);
+		cry_calv   = md.results.TransientSolution(results.timegrid(i)).Calvingratey(1:md.mesh.numberofvertices);
+		mr_calv    = md.results.TransientSolution(results.timegrid(i)).CalvingMeltingrate(1:md.mesh.numberofvertices);
+		vx_calv    = md.results.TransientSolution(results.timegrid(i)).Vx(1:md.mesh.numberofvertices);
+		vy_calv    = md.results.TransientSolution(results.timegrid(i)).Vy(1:md.mesh.numberofvertices);
+		thickness_calv = md.results.TransientSolution(results.timegrid(i)).Thickness(1:md.mesh.numberofvertices);
+		[calv_elem,melt_elem] = compute_calvingflux(md.mesh.elements,md.mesh.x,md.mesh.y,icels_calv,thickness_calv,crx_calv,cry_calv,mr_calv,vx_calv,vy_calv,md.materials.rho_ice);
+		%Clamp to outflow-only (>=0 in ISSM's positive-out convention, i.e. <=0 after the sign
+		%flip below). Calving and front melt cannot add mass; the few residual inward-signed
+		%elements (concave/kinked fronts, flow along the front, ill-defined melt direction where
+		%|v|~0) are numerical noise that otherwise fail the ISMIP7 max-value check (<= 0).
+		%Done per element, BEFORE interpolation, so interpolation cannot reintroduce positives.
+		%NOTE: gridded totals will be slightly more negative than tendlicalvf/tendlifmassbf,
+		%which are unclamped ISSM Total* diagnostics (~1% for front melt, negligible for calving).
+		calv_elem = max(calv_elem,0);
+		melt_elem = max(melt_elem,0);
+		%compute_calvingflux mirrors ISSM's Tria::CalvingFluxLevelset sign convention
+		%(positive = mass flux OUT through the ice front). licalvf/lifmassbf instead use
+		%the CF mass-balance convention their -10..0 kg m-2 s-1 allowed range implies
+		%(negative = mass lost), so the sign is flipped here before interpolation.
+		%licalvf/lifmassbf's fill_policy is 'forbidden' (defined over the whole grid, 0
+		%where not applicable) - like ligroundf below, default interp_quiet's output to 0
+		%rather than NaN for grid points outside the mesh footprint, so the checker's
+		%missing-value test is satisfied.
+		calving=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,-calv_elem/md.constants.yts,xgrid,ygrid,0);  %compute_calvingflux uses md.materials.rho_ice directly (no Gt scaling) - only /yts needed
+		results.calving(:,:,i)=transpose(calving);
+		frontmelt=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,-melt_elem/md.constants.yts,xgrid,ygrid,0);
+		results.lifmassbf(:,:,i)=transpose(frontmelt);
 		results.mask(:,:,i)=transpose(mask);
 		gl_raw=md.results.TransientSolution(results.timegrid(i)).MaskOceanLevelset(1:md.mesh.numberofvertices);
 		groundedice=interp_quiet(md.mesh.elements,md.mesh.x,md.mesh.y,gl_raw,xgrid,ygrid,NaN);
@@ -731,13 +711,6 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 		end
 	end
 
-	if is_historical,
-		warning('ISMIP7:placeholder',['licalvf, lifmassbf (gridded) and tendlicalvf, tendlifmassbf (scalar) ' ...
-			'are not produced by this converter for historical runs, since the front is prescribed ' ...
-			'(no calving law active) and these diagnostics are not physically meaningful - their ' ...
-			'.nc files are skipped entirely rather than written out at fill value.']);
-	end
-
 	%Columns: variable_id, standard_name, units, data, zero_outside_ice, is_flux
 	%  zero_outside_ice=true: data-request fill_policy is 'forbidden' - the
 	%    variable must be 0 (not fill) wherever there is no ice, so NaN there is
@@ -767,9 +740,6 @@ function results=md2ismip7(md,directoryname,source_id,ism_id,ism_member_id,forci
 	};
 
 	for v=1:size(grid_vars,1),
-		if is_historical && any(strcmp(grid_vars{v,1},{'licalvf','lifmassbf'})),
-			continue;
-		end
 		if grid_vars{v,6},
 			t=time_grid_flux; b=time_grid_flux_bnds;
 		else
